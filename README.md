@@ -1,6 +1,6 @@
 # AI-Powered Job Application Assistant
 <p align="center">
-  <img src="https://github.com/akhilchibber/job-assistant/blob/main/Job-Auto-Apply.png?raw=true" alt="earthml Logo">
+  <img src="https://github.com/akhilchibber/job-assistant/blob/main/Auto-Job-Apply.png?raw=true" alt="earthml Logo">
 </p>
 
 ## Scope
