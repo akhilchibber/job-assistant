@@ -53,7 +53,7 @@ jobs:
               --header "apikey: ${SUPABASE_ANON_KEY}" \
               --header "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
               --header "Content-Type: application/json" \
-              --data '{}' || echo "000")
+              --data '{}')
             echo "Attempt $attempt: HTTP $HTTP_STATUS"
             case "$HTTP_STATUS" in
               2*) break ;;
@@ -75,7 +75,7 @@ jobs:
                 --write-out "%{http_code}" \
                 --url "${BASE_URL}/rest/v1/" \
                 --header "apikey: ${SUPABASE_ANON_KEY}" \
-                --header "Authorization: Bearer ${SUPABASE_ANON_KEY}" || echo "000")
+                --header "Authorization: Bearer ${SUPABASE_ANON_KEY}")
               echo "Fallback REST ping: HTTP $FALLBACK"
               {
                 echo "keepalive_ping() RPC is missing - run supabase/keepalive.sql once in the Supabase SQL Editor."
