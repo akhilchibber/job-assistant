@@ -2,31 +2,97 @@ name: Supabase Keep-Alive Ping
 
 on:
   schedule:
-    # Runs every 2 days at 08:00 UTC (every other day)
-    - cron: '0 8 */2 * *'
-  workflow_dispatch: # Allow manual trigger from GitHub Actions UI
+    # Daily at 08:00 UTC. Supabase free projects pause after ~7 days
+    # without sufficient *database* activity, so ping every day.
+    - cron: '0 8 * * *'
+  workflow_dispatch:
 
 jobs:
   ping:
     name: Ping Supabase to prevent free-tier pause
     runs-on: ubuntu-latest
+    timeout-minutes: 5
 
     steps:
-      - name: Send keep-alive ping to Supabase
+      - name: Run keep-alive database ping
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          echo "Pinging Supabase project akhil.chibber3@gmail.com's Project (hxslxezgedbsrgahzuxy)..."
+          set -u
 
-          HTTP_STATUS=$(curl --silent --output /dev/null \
-            --write-out "%{http_code}" \
-            --request GET \
-            --url "${{ secrets.SUPABASE_URL }}/auth/v1/health" \
-            --header "apikey: ${{ secrets.SUPABASE_ANON_KEY }}")
-
-          echo "HTTP Status: $HTTP_STATUS"
-
-          if [ "$HTTP_STATUS" -ge 200 ] && [ "$HTTP_STATUS" -lt 300 ]; then
-            echo "✅ Supabase ping successful — project is active."
-          else
-            echo "❌ Ping failed with status $HTTP_STATUS"
+          fail() {
+            echo "::error::$1"
+            echo "$1" >> "$GITHUB_STEP_SUMMARY"
             exit 1
+          }
+
+          if [ -z "${SUPABASE_URL:-}" ]; then
+            fail "SUPABASE_URL secret is missing. Add it in repo Settings > Secrets and variables > Actions (value like https://<project-ref>.supabase.co, no trailing path)."
           fi
+          if [ -z "${SUPABASE_ANON_KEY:-}" ]; then
+            fail "SUPABASE_ANON_KEY secret is missing. Add the project's anon/publishable key in repo Settings > Secrets and variables > Actions."
+          fi
+
+          BASE_URL="$(printf '%s' "$SUPABASE_URL" | tr -d '[:space:]')"
+          BASE_URL="${BASE_URL%/}"
+
+          case "$BASE_URL" in
+            https://*.supabase.co) ;;
+            *) fail "SUPABASE_URL does not look like https://<project-ref>.supabase.co - check the secret value (no /rest/v1 or other path at the end)." ;;
+          esac
+
+          attempt=1
+          HTTP_STATUS="000"
+          while [ "$attempt" -le 3 ]; do
+            HTTP_STATUS=$(curl --silent --show-error --max-time 30 \
+              --output /tmp/keepalive-response.txt \
+              --write-out "%{http_code}" \
+              --request POST \
+              --url "${BASE_URL}/rest/v1/rpc/keepalive_ping" \
+              --header "apikey: ${SUPABASE_ANON_KEY}" \
+              --header "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+              --header "Content-Type: application/json" \
+              --data '{}' || echo "000")
+            echo "Attempt $attempt: HTTP $HTTP_STATUS"
+            case "$HTTP_STATUS" in
+              2*) break ;;
+            esac
+            attempt=$((attempt + 1))
+            sleep 10
+          done
+
+          echo "Response: $(head -c 300 /tmp/keepalive-response.txt 2>/dev/null)"
+
+          case "$HTTP_STATUS" in
+            2*)
+              echo "Supabase keep-alive ping successful - database activity recorded."
+              echo "Keep-alive ping succeeded (HTTP $HTTP_STATUS)." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            404)
+              echo "::warning::keepalive_ping() RPC not found. Run supabase/keepalive.sql once in the Supabase SQL Editor."
+              FALLBACK=$(curl --silent --max-time 30 --output /dev/null \
+                --write-out "%{http_code}" \
+                --url "${BASE_URL}/rest/v1/" \
+                --header "apikey: ${SUPABASE_ANON_KEY}" \
+                --header "Authorization: Bearer ${SUPABASE_ANON_KEY}" || echo "000")
+              echo "Fallback REST ping: HTTP $FALLBACK"
+              {
+                echo "keepalive_ping() RPC is missing - run supabase/keepalive.sql once in the Supabase SQL Editor."
+                echo "Fallback REST API ping returned HTTP $FALLBACK."
+              } >> "$GITHUB_STEP_SUMMARY"
+              case "$FALLBACK" in
+                2*) exit 0 ;;
+                *) fail "Fallback REST ping failed with HTTP $FALLBACK. Check SUPABASE_URL / SUPABASE_ANON_KEY secrets and that the project is not paused." ;;
+              esac
+              ;;
+            401|403)
+              fail "HTTP $HTTP_STATUS - SUPABASE_ANON_KEY is wrong for this project, or it is a legacy anon key invalidated after a restore. Copy the current anon/publishable key from Supabase Dashboard > Project Settings > API Keys into the GitHub secret."
+              ;;
+            540|502|503|000)
+              fail "HTTP $HTTP_STATUS - project is likely PAUSED (free-tier inactivity) or unreachable. Open the Supabase Dashboard, select the project and click Resume project, then re-run this workflow. A paused project cannot be woken by a ping."
+              ;;
+            *)
+              fail "Keep-alive ping failed with HTTP $HTTP_STATUS. See response above."
+              ;;
+          esac
